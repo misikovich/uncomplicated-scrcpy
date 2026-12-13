@@ -2,6 +2,7 @@
 # Builds "Uncomplicated Scrcpy.app" into ./build.
 #   scripts/build-app.sh            build only
 #   scripts/build-app.sh --install  build, copy to /Applications and launch
+#   scripts/build-app.sh --dmg      build and package a drag-to-install DMG
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,6 +44,20 @@ echo "→ Signing (ad-hoc)…"
 codesign --force --sign - --timestamp=none "$APP"
 
 echo "✓ Built $APP"
+
+if [[ "${1:-}" == "--dmg" ]]; then
+  VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$ROOT/Resources/Info.plist")"
+  DMG="$BUILD_DIR/Uncomplicated-Scrcpy-$VERSION.dmg"
+  STAGING="$BUILD_DIR/dmg-staging"
+  echo "→ Packaging ${DMG}…"
+  rm -rf "$STAGING" "$DMG"
+  mkdir -p "$STAGING"
+  ditto "$APP" "$STAGING/$APP_NAME.app"
+  ln -s /Applications "$STAGING/Applications"   # drag-to-install target
+  hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$STAGING" -fs HFS+ -format UDZO -ov "$DMG"
+  rm -rf "$STAGING"
+  echo "✓ Packaged $DMG"
+fi
 
 if [[ "${1:-}" == "--install" ]]; then
   DEST="/Applications/$APP_NAME.app"
