@@ -1,109 +1,53 @@
 import AppKit
 
-/// User preferences, persisted in UserDefaults and shared by all devices.
 struct StreamSettings {
-    /// One knob for both resolution and bit rate.
     enum Quality: Int, CaseIterable {
         case low, medium, native
 
-        var title: String {
-            switch self {
-            case .low: return "Low"
-            case .medium: return "Medium"
-            case .native: return "Native"
-            }
-        }
-
-        /// Longest side of the video in pixels; nil keeps the phone's resolution.
-        var maxSize: Int? {
-            switch self {
-            case .low: return 1024
-            case .medium: return 1600
-            case .native: return nil
-            }
-        }
-
-        /// Bit rate tuned to the pixel count at 60 fps.
-        var baseBitRateMbps: Int {
-            switch self {
-            case .low: return 4
-            case .medium: return 8
-            case .native: return 16
-            }
-        }
+        var title: String { String(describing: self).capitalized }
+        var maxSize: Int? { [1024, 1600, nil][rawValue] }
+        var baseBitRateMbps: Int { [4, 8, 16][rawValue] }
     }
 
-    var quality: Quality
-    var maxFps: Int
-    var audio: Bool
-    var stayAwake: Bool
-    var alwaysOnTop: Bool
+    var quality: Quality = .native
+    var maxFps = 60
+    var audio = true
+    var stayAwake = true
+    var alwaysOnTop = false
 
-    /// Higher frame rates need proportionally more bits to stay sharp.
-    var bitRateMbps: Int {
-        maxFps > 60 ? quality.baseBitRateMbps * 3 / 2 : quality.baseBitRateMbps
-    }
-
-    /// 30 and 60 fps everywhere; 120 only when a connected Mac display can show it.
-    @MainActor
-    static var frameRateOptions: [Int] {
-        let maxRefresh = NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60
-        return maxRefresh >= 120 ? [30, 60, 120] : [30, 60]
-    }
-
-    private enum Key {
-        static let quality = "quality"
-        static let maxFps = "maxFps"
-        static let audio = "audio"
-        static let stayAwake = "stayAwake"
-        static let alwaysOnTop = "alwaysOnTop"
-        static let retired = ["maxSize", "bitRateMbps", "turnScreenOff"]
+    private var preferences: [String: Any] {
+        ["quality": quality.rawValue, "maxFps": maxFps, "audio": audio,
+         "stayAwake": stayAwake, "alwaysOnTop": alwaysOnTop]
     }
 
     static func load(from defaults: UserDefaults = .standard) -> StreamSettings {
-        Key.retired.forEach(defaults.removeObject(forKey:))
-        defaults.register(defaults: [
-            Key.quality: Quality.native.rawValue,
-            Key.maxFps: 60,
-            Key.audio: true,
-            Key.stayAwake: true,
-            Key.alwaysOnTop: false,
-        ])
+        ["maxSize", "bitRateMbps", "turnScreenOff"].forEach(defaults.removeObject(forKey:))
+        defaults.register(defaults: StreamSettings().preferences)
         return StreamSettings(
-            quality: Quality(rawValue: defaults.integer(forKey: Key.quality)) ?? .native,
-            maxFps: defaults.integer(forKey: Key.maxFps),
-            audio: defaults.bool(forKey: Key.audio),
-            stayAwake: defaults.bool(forKey: Key.stayAwake),
-            alwaysOnTop: defaults.bool(forKey: Key.alwaysOnTop)
+            quality: Quality(rawValue: defaults.integer(forKey: "quality")) ?? .native,
+            maxFps: defaults.integer(forKey: "maxFps"),
+            audio: defaults.bool(forKey: "audio"),
+            stayAwake: defaults.bool(forKey: "stayAwake"),
+            alwaysOnTop: defaults.bool(forKey: "alwaysOnTop")
         )
     }
 
     func save(to defaults: UserDefaults = .standard) {
-        defaults.set(quality.rawValue, forKey: Key.quality)
-        defaults.set(maxFps, forKey: Key.maxFps)
-        defaults.set(audio, forKey: Key.audio)
-        defaults.set(stayAwake, forKey: Key.stayAwake)
-        defaults.set(alwaysOnTop, forKey: Key.alwaysOnTop)
+        for (key, value) in preferences { defaults.set(value, forKey: key) }
     }
 
-    /// The frame rate actually used: a saved 120 falls back to 60 when the
-    /// 120 Hz display is disconnected (the preference itself is kept).
-    @MainActor
-    var effectiveFps: Int {
-        let options = Self.frameRateOptions
-        return options.contains(maxFps) ? maxFps : options.filter { $0 < maxFps }.max() ?? 60
+    @MainActor static var frameRateOptions: [Int] {
+        NSScreen.screens.contains { $0.maximumFramesPerSecond >= 120 } ? [30, 60, 120] : [30, 60]
     }
 
-    /// Command-line arguments for scrcpy (excluding the device serial).
-    @MainActor
-    var scrcpyArguments: [String] {
-        var effective = self
-        effective.maxFps = effectiveFps
-        var args = [
-            "--max-fps=\(effective.maxFps)",
-            "--video-bit-rate=\(effective.bitRateMbps)M",
-        ]
-        if let maxSize = quality.maxSize { args.append("--max-size=\(maxSize)") }
+    // Preserve the saved rate when a high-refresh display disconnects.
+    @MainActor var effectiveFps: Int { Self.frameRateOptions.last { $0 <= maxFps } ?? 60 }
+
+    @MainActor var scrcpyArguments: [String] {
+        let fps = effectiveFps
+        let rate = quality.baseBitRateMbps * (fps > 60 ? 3 : 2) / 2
+        var args = ["--max-fps=\(fps)", "--video-bit-rate=\(rate)M"]
+        if let size = quality.maxSize { args.append("--max-size=\(size)") }
         if !audio { args.append("--no-audio") }
         if stayAwake { args.append("--stay-awake") }
         if alwaysOnTop { args.append("--always-on-top") }
@@ -112,16 +56,13 @@ struct StreamSettings {
 }
 
 enum AppPreferences {
-    private static let alwaysShowIconKey = "alwaysShowIcon"
-    private static let welcomeShownKey = "welcomeShown"
-
     static var alwaysShowIcon: Bool {
-        get { UserDefaults.standard.bool(forKey: alwaysShowIconKey) }
-        set { UserDefaults.standard.set(newValue, forKey: alwaysShowIconKey) }
+        get { UserDefaults.standard.bool(forKey: #function) }
+        set { UserDefaults.standard.set(newValue, forKey: #function) }
     }
 
     static var welcomeShown: Bool {
-        get { UserDefaults.standard.bool(forKey: welcomeShownKey) }
-        set { UserDefaults.standard.set(newValue, forKey: welcomeShownKey) }
+        get { UserDefaults.standard.bool(forKey: #function) }
+        set { UserDefaults.standard.set(newValue, forKey: #function) }
     }
 }

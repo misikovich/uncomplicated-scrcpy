@@ -7,24 +7,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let sessions = SessionManager()
     private var settings = StreamSettings.load()
     private var statusItem: NSStatusItem!
-    /// Keeps the icon visible while the user explicitly opened the app with no phone attached.
     private var forceVisible = false
     private var signalSources: [DispatchSourceSignal] = []
 
-    // MARK: - Lifecycle
-
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installSignalHandlers()
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.behavior = []
+        // Route termination signals through NSApp so adb and scrcpy children aren't orphaned.
+        signalSources = [SIGTERM, SIGINT, SIGHUP].map { sig in
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            return source
+        }
+
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.behavior = []
         statusItem.menu = menu
 
         monitor.onChange = { [weak self] _ in self?.refreshStatusItem() }
         sessions.onChange = { [weak self] in self?.refreshStatusItem() }
-        sessions.onFailure = { [weak self] name, log in self?.showScrcpyFailure(deviceName: name, log: log) }
+        sessions.onFailure = { [weak self] name, log in
+            let tail = log.split(whereSeparator: \.isNewline).suffix(12).joined(separator: "\n")
+            self?.showAlert(title: "Screen sharing with \(name) stopped",
+                            message: tail.isEmpty ? "scrcpy exited with an error." : tail)
+        }
 
         monitor.start()
         refreshStatusItem()
@@ -36,24 +45,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.stop()
     }
 
-    /// SIGTERM (pkill, logout, launchd) skips applicationWillTerminate by default,
-    /// which would orphan the adb watcher and any scrcpy windows. Route it through
-    /// the normal termination path instead.
-    private func installSignalHandlers() {
-        for sig in [SIGTERM, SIGINT, SIGHUP] {
-            signal(sig, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler { NSApp.terminate(nil) }
-            source.resume()
-            signalSources.append(source)
-        }
-    }
-
-    /// Opening the app again (Finder, Spotlight, Launchpad) while it runs in the
-    /// background reveals the menu even when no phone is connected.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         revealMenu()
         return false
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard forceVisible else { return }
+        forceVisible = false
+        refreshStatusItem()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let devices = monitor.devices
+        let missing = [(Tools.scrcpy, "scrcpy"), (Tools.adb, "adb")].compactMap { $0.0 == nil ? $0.1 : nil }
+        var items: [NSMenuItem] = missing.isEmpty ? [] : [
+            ActionItem("\(missing.joined(separator: " and ")) not found", symbol: "exclamationmark.triangle"),
+            ActionItem("Copy Install Command (brew install scrcpy)", symbol: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("brew install scrcpy android-platform-tools", forType: .string)
+            },
+            .separator(),
+        ]
+
+        items.append(.sectionHeader(title: devices.count > 1 ? "Phones" : "Phone"))
+        items += devices.isEmpty
+            ? [ActionItem("No phone connected", subtitle: "Connect over USB with USB debugging on", image: Self.circleIcon("cable.connector"))]
+            : devices.map { device in
+                let (subtitle, symbol, active, action): (String, String, Bool, (() -> Void)?) = switch device.state {
+                case .device where sessions.isRunning(device.serial):
+                    ("Streaming · click to stop", "stop.fill", true, { [weak self] in self?.sessions.stop(device.serial) })
+                case .device:
+                    ("\(device.isUSB ? "USB" : "Wi‑Fi") · click to share screen", "play.fill", false, { [weak self] in self?.startSharing(device) })
+                case .unauthorized: ("Unlock the phone and tap “Allow”", "lock.fill", false, nil)
+                case .offline:      ("Offline · reconnect the cable", "bolt.horizontal", false, nil)
+                default:            ("Connecting…", "hourglass", false, nil)
+                }
+                return ActionItem(device.displayName, subtitle: subtitle, image: Self.circleIcon(symbol, active: active), handler: action)
+            }
+
+        let sizes = devices.compactMap(\.displaySize)
+        let size = sizes.first.flatMap { first in sizes.allSatisfy { $0 == first } ? first : nil }
+        func qualityTitle(_ quality: StreamSettings.Quality) -> String {
+            guard let (width, height) = size else { return "Quality" }
+            let longest = max(width, height)
+            guard let maxSize = quality.maxSize, maxSize < longest else { return "Quality · \(width)×\(height)" }
+            // scrcpy scales the longest side to maxSize and keeps dimensions multiples of 8.
+            let scaled = Int((Double(min(width, height)) * Double(maxSize) / Double(longest)).rounded()) & ~7
+            let (w, h) = width <= height ? (scaled, maxSize) : (maxSize, scaled)
+            return "Quality · \(w)×\(h)"
+        }
+
+        let qualities = StreamSettings.Quality.allCases, rates = StreamSettings.frameRateOptions
+        let qualityHeader = NSMenuItem.sectionHeader(title: qualityTitle(settings.quality))
+        let loginEnabled = SMAppService.mainApp.status == .enabled
+        menu.items = items + [
+            .separator(),
+            qualityHeader,
+            ActionItem(view: GlassStepSlider(
+                stops: qualities.map(\.title), selected: settings.quality.rawValue,
+                onChange: { qualityHeader.title = qualityTitle(qualities[$0]) },
+                onCommit: { [weak self] i in self?.updateSettings { $0.quality = qualities[i] } }
+            )),
+            .sectionHeader(title: "Frame Rate"),
+            ActionItem(view: GlassStepSlider(
+                stops: rates.map { "\($0) fps" },
+                selected: rates.firstIndex(of: settings.effectiveFps) ?? rates.count - 1
+            ) { [weak self] i in self?.updateSettings { $0.maxFps = rates[i] } }),
+            .separator(),
+            settingToggle("Phone Audio", symbol: "speaker.wave.2", \.audio),
+            .separator(),
+            ActionItem("Options", symbol: "gearshape", submenu: [
+                settingToggle("Keep Phone Awake", \.stayAwake),
+                settingToggle("Window Always on Top", \.alwaysOnTop),
+                .separator(),
+                ActionItem("Launch at Login", checked: loginEnabled) { [weak self] in
+                    do { try loginEnabled ? SMAppService.mainApp.unregister() : SMAppService.mainApp.register() }
+                    catch { self?.showAlert(title: "Couldn’t change Launch at Login",
+                                            message: "\(error.localizedDescription)\n\nMove the app to /Applications and try again.") }
+                },
+                ActionItem("Show Icon When No Phone Is Connected", checked: AppPreferences.alwaysShowIcon) { [weak self] in
+                    AppPreferences.alwaysShowIcon.toggle()
+                    self?.refreshStatusItem()
+                },
+            ]),
+            ActionItem("Quit", symbol: "power", key: "q") { NSApp.terminate(nil) },
+        ]
     }
 
     private func revealMenu() {
@@ -64,320 +141,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: - Status item
-
     private func refreshStatusItem() {
-        let devices = monitor.devices
-        statusItem.isVisible = AppPreferences.alwaysShowIcon || forceVisible
-            || !devices.isEmpty || sessions.hasRunningSessions
-
-        let sharing = sessions.hasRunningSessions
-        // Idle: a template play glyph that follows the menu bar's tint.
-        // Streaming: a red stop glyph, so it's obvious the phone is being mirrored.
-        var config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        if sharing { config = config.applying(.init(paletteColors: [.systemRed])) }
-        let image = NSImage(systemSymbolName: sharing ? "stop.fill" : "play.fill",
-                            accessibilityDescription: sharing ? "Stop screen sharing" : "Start screen sharing")?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = !sharing
-        statusItem.button?.image = image
-
+        let devices = monitor.devices, sharing = sessions.hasRunningSessions
+        statusItem.isVisible = AppPreferences.alwaysShowIcon || forceVisible || !devices.isEmpty || sharing
+        statusItem.button?.image = Self.symbol(sharing ? "stop.fill" : "play.fill", size: 13,
+            color: sharing ? .systemRed : nil, label: sharing ? "Stop screen sharing" : "Start screen sharing")
         let ready = devices.filter { $0.state == .device }
-        if sharing {
-            statusItem.button?.toolTip = "Sharing screen"
-        } else if let first = ready.first {
-            statusItem.button?.toolTip = ready.count == 1 ? "\(first.displayName) connected" : "\(ready.count) phones connected"
-        } else {
-            statusItem.button?.toolTip = "Uncomplicated Scrcpy"
+        statusItem.button?.toolTip = sharing ? "Sharing screen"
+            : ready.count == 1 ? "\(ready[0].displayName) connected"
+            : !ready.isEmpty ? "\(ready.count) phones connected"
+            : "Uncomplicated Scrcpy"
+    }
+
+    private func startSharing(_ device: AdbDevice) {
+        do { try sessions.start(device: device, settings: settings) }
+        catch { showAlert(title: "Couldn’t start screen sharing", message: error.localizedDescription) }
+    }
+
+    private func settingToggle(_ title: String, symbol: String? = nil, _ keyPath: WritableKeyPath<StreamSettings, Bool>) -> NSMenuItem {
+        ActionItem(title, symbol: symbol, checked: settings[keyPath: keyPath]) { [weak self] in
+            self?.updateSettings { $0[keyPath: keyPath].toggle() }
         }
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        buildDeviceSection(into: menu)
-        menu.addItem(.separator())
-        buildSettingsSection(into: menu)
-        menu.addItem(.separator())
-        buildAppSection(into: menu)
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        guard forceVisible else { return }
-        forceVisible = false
-        refreshStatusItem()
-    }
-
-    // MARK: - Menu: devices
-
-    private func buildDeviceSection(into menu: NSMenu) {
-        let devices = monitor.devices
-
-        if Tools.scrcpy == nil || Tools.adb == nil {
-            let missing = [Tools.scrcpy == nil ? "scrcpy" : nil, Tools.adb == nil ? "adb" : nil].compactMap { $0 }
-            menu.addItem(disabled: "\(missing.joined(separator: " and ")) not found", symbol: "exclamationmark.triangle")
-            menu.addItem(ActionItem("Copy Install Command (brew install scrcpy)", symbol: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("brew install scrcpy android-platform-tools", forType: .string)
-            })
-            menu.addItem(.separator())
-        }
-
-        menu.addItem(NSMenuItem.sectionHeader(title: devices.count > 1 ? "Phones" : "Phone"))
-
-        if devices.isEmpty {
-            let item = NSMenuItem(title: "No phone connected", action: nil, keyEquivalent: "")
-            item.subtitle = "Connect over USB with USB debugging on"
-            item.image = Self.circleIcon("cable.connector", active: false)
-            item.isEnabled = false
-            menu.addItem(item)
-            return
-        }
-
-        for device in devices {
-            let transport = device.isUSB ? "USB" : "Wi‑Fi"
-            let item: NSMenuItem
-            switch device.state {
-            case .device where sessions.isRunning(device.serial):
-                item = ActionItem(device.displayName) { [weak self] in self?.sessions.stop(device.serial) }
-                item.subtitle = "Streaming · click to stop"
-                item.image = Self.circleIcon("stop.fill", active: true)
-            case .device:
-                item = ActionItem(device.displayName) { [weak self] in self?.startSharing(device) }
-                item.subtitle = "\(transport) · click to share screen"
-                item.image = Self.circleIcon("play.fill", active: false)
-            case .unauthorized:
-                item = NSMenuItem(title: device.displayName, action: nil, keyEquivalent: "")
-                item.subtitle = "Unlock the phone and tap “Allow”"
-                item.image = Self.circleIcon("lock.fill", active: false)
-                item.isEnabled = false
-            case .offline:
-                item = NSMenuItem(title: device.displayName, action: nil, keyEquivalent: "")
-                item.subtitle = "Offline · reconnect the cable"
-                item.image = Self.circleIcon("bolt.horizontal", active: false)
-                item.isEnabled = false
-            default:
-                item = NSMenuItem(title: device.displayName, action: nil, keyEquivalent: "")
-                item.subtitle = "Connecting…"
-                item.image = Self.circleIcon("hourglass", active: false)
-                item.isEnabled = false
+    private func updateSettings(_ change: (inout StreamSettings) -> Void) {
+        change(&settings)
+        settings.save()
+        for device in monitor.devices where sessions.isRunning(device.serial) {
+            sessions.restart(device: device, settings: settings) { [weak self] error in
+                self?.showAlert(title: "Couldn’t restart screen sharing", message: error.localizedDescription)
             }
-            menu.addItem(item)
         }
     }
 
-    /// A round badge like the macOS audio menu. The circle is always a neutral,
-    /// translucent fill so the menu's Liquid Glass shows through it; only the
-    /// glyph carries colour (a red stop square while streaming). Drawn lazily so
-    /// the colours follow light/dark mode.
-    private static func circleIcon(_ symbol: String, active: Bool) -> NSImage {
-        let size = NSSize(width: 26, height: 26)
-        return NSImage(size: size, flipped: false) { rect in
+    private static func symbol(_ name: String, size: CGFloat, color: NSColor? = nil, label: String? = nil) -> NSImage? {
+        var config = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+        if let color { config = config.applying(.init(paletteColors: [color])) }
+        return NSImage(systemSymbolName: name, accessibilityDescription: label)?.withSymbolConfiguration(config)
+    }
+
+    private static func circleIcon(_ name: String, active: Bool = false) -> NSImage {
+        NSImage(size: NSSize(width: 26, height: 26), flipped: false) { rect in
             NSColor.quaternaryLabelColor.setFill()
             NSBezierPath(ovalIn: rect).fill()
-            let config = NSImage.SymbolConfiguration(pointSize: active ? 13 : 12, weight: .semibold)
-                .applying(.init(paletteColors: [active ? .systemRed : .labelColor]))
-            if let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(config) {
+            if let glyph = symbol(name, size: active ? 13 : 12, color: active ? .systemRed : .labelColor) {
                 let g = glyph.size
-                glyph.draw(in: NSRect(x: (rect.width - g.width) / 2, y: (rect.height - g.height) / 2,
-                                      width: g.width, height: g.height))
+                glyph.draw(in: NSRect(x: (rect.width - g.width) / 2, y: (rect.height - g.height) / 2, width: g.width, height: g.height))
             }
             return true
         }
     }
 
-    private func startSharing(_ device: AdbDevice) {
-        do {
-            try sessions.start(device: device, settings: settings)
-        } catch {
-            showError(title: "Couldn’t start screen sharing", message: error.localizedDescription)
-        }
-    }
-
-    // MARK: - Menu: stream settings
-
-    private func buildSettingsSection(into menu: NSMenu) {
-        let size = referenceDisplaySize()
-        let qualities = StreamSettings.Quality.allCases
-        let qualityHeader = NSMenuItem.sectionHeader(title: qualityHeaderTitle(settings.quality, size: size))
-        menu.addItem(qualityHeader)
-        menu.addItem(viewItem(GlassStepSlider(
-            stops: qualities.map(\.title),
-            selected: settings.quality.rawValue,
-            onChange: { [weak self] index in
-                // Live preview of the resulting resolution while dragging.
-                qualityHeader.title = self?.qualityHeaderTitle(qualities[index], size: size) ?? "Quality"
-            },
-            onCommit: { [weak self] index in
-                self?.updateSettings { $0.quality = qualities[index] }
-            }
-        )))
-
-        let rates = StreamSettings.frameRateOptions
-        let currentRate = rates.firstIndex(of: settings.effectiveFps) ?? rates.count - 1
-        menu.addItem(NSMenuItem.sectionHeader(title: "Frame Rate"))
-        menu.addItem(viewItem(GlassStepSlider(
-            stops: rates.map { "\($0) fps" },
-            selected: currentRate,
-            onCommit: { [weak self] index in
-                self?.updateSettings { $0.maxFps = rates[index] }
-            }
-        )))
-
-        menu.addItem(.separator())
-        menu.addItem(ActionItem("Phone Audio", symbol: "speaker.wave.2", checked: settings.audio) { [weak self] in
-            self?.updateSettings { $0.audio.toggle() }
-        })
-    }
-
-    private func viewItem(_ view: NSView) -> NSMenuItem {
-        let item = NSMenuItem()
-        item.view = view
-        return item
-    }
-
-    /// The display size used to describe quality levels. Only shown when all
-    /// connected phones agree, to avoid misleading numbers.
-    private func referenceDisplaySize() -> (width: Int, height: Int)? {
-        let sizes = monitor.devices.compactMap(\.displaySize)
-        guard let first = sizes.first,
-              sizes.allSatisfy({ $0.width == first.width && $0.height == first.height }) else { return nil }
-        return first
-    }
-
-    /// Section header for the quality slider, e.g. "Quality · 736×1600".
-    private func qualityHeaderTitle(_ quality: StreamSettings.Quality, size: (width: Int, height: Int)?) -> String {
-        guard let size else { return "Quality" }
-        let longest = max(size.width, size.height)
-        guard let maxSize = quality.maxSize, maxSize < longest else {
-            return "Quality · \(size.width)×\(size.height)"
-        }
-        // scrcpy scales the longest side to maxSize and keeps dimensions multiples of 8.
-        let shortest = min(size.width, size.height)
-        let scaled = Int((Double(shortest) * Double(maxSize) / Double(longest)).rounded()) & ~7
-        let (w, h) = size.width <= size.height ? (scaled, maxSize) : (maxSize, scaled)
-        return "Quality · \(w)×\(h)"
-    }
-
-    /// Saves the change and restarts any running mirror so it takes effect right away.
-    private func updateSettings(_ change: (inout StreamSettings) -> Void) {
-        change(&settings)
-        settings.save()
-        let settings = self.settings
-        for device in monitor.devices where sessions.isRunning(device.serial) {
-            sessions.restart(device: device, settings: settings) { [weak self] error in
-                self?.showError(title: "Couldn’t restart screen sharing", message: error.localizedDescription)
-            }
-        }
-    }
-
-    // MARK: - Menu: app
-
-    private func buildAppSection(into menu: NSMenu) {
-        let options = NSMenu()
-        options.addItem(ActionItem("Keep Phone Awake", checked: settings.stayAwake) { [weak self] in
-            self?.updateSettings { $0.stayAwake.toggle() }
-        })
-        options.addItem(ActionItem("Window Always on Top", checked: settings.alwaysOnTop) { [weak self] in
-            self?.updateSettings { $0.alwaysOnTop.toggle() }
-        })
-        options.addItem(.separator())
-        let loginEnabled = SMAppService.mainApp.status == .enabled
-        options.addItem(ActionItem("Launch at Login", checked: loginEnabled) { [weak self] in
-            do {
-                if loginEnabled {
-                    try SMAppService.mainApp.unregister()
-                } else {
-                    try SMAppService.mainApp.register()
-                }
-            } catch {
-                self?.showError(title: "Couldn’t change Launch at Login",
-                                message: "\(error.localizedDescription)\n\nMove the app to /Applications and try again.")
-            }
-        })
-        options.addItem(ActionItem("Show Icon When No Phone Is Connected", checked: AppPreferences.alwaysShowIcon) { [weak self] in
-            AppPreferences.alwaysShowIcon.toggle()
-            self?.refreshStatusItem()
-        })
-        menu.addItem(submenu: options, title: "Options", symbol: "gearshape")
-
-        let quit = ActionItem("Quit", symbol: "power") { NSApp.terminate(nil) }
-        quit.keyEquivalent = "q"
-        menu.addItem(quit)
-    }
-
-    // MARK: - Alerts
-
     private func showWelcomeIfNeeded() {
         guard !AppPreferences.welcomeShown else { return }
         AppPreferences.welcomeShown = true
+        let message = """
+            It lives in the background. When you connect an Android phone with USB debugging \
+            enabled, a phone icon appears in the menu bar — click it to pick a resolution and \
+            frame rate and start screen sharing.
 
-        let alert = NSAlert()
-        alert.messageText = "Uncomplicated Scrcpy is running"
-        alert.informativeText = """
-        It lives in the background. When you connect an Android phone with USB debugging \
-        enabled, a phone icon appears in the menu bar — click it to pick a resolution and \
-        frame rate and start screen sharing.
-
-        To open the menu without a phone connected, open the app again from Finder or Spotlight.
-        """
-        alert.addButton(withTitle: "Launch at Login")
-        alert.addButton(withTitle: "Not Now")
-        NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn {
+            To open the menu without a phone connected, open the app again from Finder or Spotlight.
+            """
+        if showAlert(title: "Uncomplicated Scrcpy is running", message: message,
+                     buttons: ["Launch at Login", "Not Now"]) == .alertFirstButtonReturn {
             try? SMAppService.mainApp.register()
         }
         if monitor.devices.isEmpty { revealMenu() }
     }
 
-    private func showScrcpyFailure(deviceName: String, log: String) {
-        let tail = log.split(whereSeparator: \.isNewline).suffix(12).joined(separator: "\n")
-        showError(title: "Screen sharing with \(deviceName) stopped",
-                  message: tail.isEmpty ? "scrcpy exited with an error." : tail)
-    }
-
-    private func showError(title: String, message: String) {
+    @discardableResult
+    private func showAlert(title: String, message: String, buttons: [String] = []) -> NSApplication.ModalResponse {
         let alert = NSAlert()
-        alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = message
+        buttons.forEach { alert.addButton(withTitle: $0) }
         NSApp.activate()
-        alert.runModal()
+        return alert.runModal()
     }
 }
 
-// MARK: - Menu helpers
-
-/// NSMenuItem that runs a closure, so menus can be rebuilt freely on each open.
 final class ActionItem: NSMenuItem {
-    private let handler: () -> Void
+    private let handler: (() -> Void)?
 
-    init(_ title: String, symbol: String? = nil, checked: Bool = false, handler: @escaping () -> Void) {
+    init(_ title: String = "", subtitle: String? = nil, symbol: String? = nil, image: NSImage? = nil,
+         checked: Bool = false, key: String = "", submenu: [NSMenuItem]? = nil, view: NSView? = nil,
+         handler: (() -> Void)? = nil) {
         self.handler = handler
-        super.init(title: title, action: #selector(fire), keyEquivalent: "")
-        target = self
+        super.init(title: title, action: handler == nil ? nil : #selector(fire), keyEquivalent: key)
+        target = handler == nil ? nil : self
+        self.subtitle = subtitle
         state = checked ? .on : .off
-        if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+        self.image = image ?? symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+        self.view = view
+        if let submenu {
+            self.submenu = NSMenu()
+            self.submenu?.items = submenu
+        }
+        isEnabled = handler != nil || submenu != nil || view != nil
     }
 
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    @objc private func fire() { handler() }
-}
-
-private extension NSMenu {
-    func addItem(disabled title: String, symbol: String? = nil) {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-        addItem(item)
-    }
-
-    func addItem(submenu: NSMenu, title: String, symbol: String) {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        item.submenu = submenu
-        addItem(item)
-    }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
+    @objc private func fire() { handler?() }
 }

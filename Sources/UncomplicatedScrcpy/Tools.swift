@@ -1,39 +1,23 @@
 import Foundation
 
-/// Locates command-line tools. Apps launched from Finder/launchd do not inherit
-/// the user's shell PATH, so Homebrew locations are searched explicitly.
 enum Tools {
     static var searchDirectories: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var dirs = [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/opt/local/bin",
-            "\(home)/Library/Android/sdk/platform-tools",
-            "\(home)/.local/bin",
-        ]
-        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        for dir in envPath.split(separator: ":").map(String.init) where !dirs.contains(dir) {
-            dirs.append(dir)
-        }
-        return dirs
+        var seen = Set<String>()
+        return (["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
+                 "\(home)/Library/Android/sdk/platform-tools", "\(home)/.local/bin"]
+                + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init))
+            .filter { seen.insert($0).inserted }
     }
 
     static func find(_ name: String) -> URL? {
-        for dir in searchDirectories {
-            let path = (dir as NSString).appendingPathComponent(name)
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return URL(fileURLWithPath: path)
-            }
-        }
-        return nil
+        searchDirectories.lazy.map { ($0 as NSString).appendingPathComponent(name) }
+            .first(where: FileManager.default.isExecutableFile(atPath:)).map(URL.init(fileURLWithPath:))
     }
 
     static var adb: URL? { find("adb") }
     static var scrcpy: URL? { find("scrcpy") }
 
-    /// Environment for child processes: a PATH that includes Homebrew, and
-    /// ADB pointing at the adb we found so scrcpy uses the same server.
     static func childEnvironment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchDirectories.joined(separator: ":")
@@ -41,27 +25,55 @@ enum Tools {
         return env
     }
 
-    /// Runs a short-lived command off the main thread and returns its stdout.
-    static func run(_ executable: URL, _ arguments: [String], completion: @escaping (String?) -> Void) {
+    static func launch(
+        _ executable: URL, _ arguments: [String], cwd: URL? = nil, mergeStderr: Bool = false,
+        onOutput: @escaping @MainActor @Sendable (pid_t, Data) -> Void,
+        onExit: @escaping @MainActor @Sendable (pid_t, Int32) -> Void
+    ) throws -> Process {
+        let (process, pipe) = makeProcess(executable, arguments, cwd: cwd, mergeStderr: mergeStderr)
+        pipe.fileHandleForReading.readabilityHandler = { [weak process] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
+            else if let pid = process?.processIdentifier { onMain { onOutput(pid, data) } }
+        }
+        process.terminationHandler = { proc in
+            let (pid, status) = (proc.processIdentifier, proc.terminationStatus)
+            proc.terminationHandler = nil
+            onMain { onExit(pid, status) }
+        }
+        do { try process.run() } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            process.terminationHandler = nil
+            throw error
+        }
+        return process
+    }
+
+    static func run(_ executable: URL, _ arguments: [String],
+                    completion: @escaping @MainActor @Sendable (String?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = arguments
-            process.environment = childEnvironment()
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-            } catch {
-                DispatchQueue.main.async { completion(nil) }
-                return
-            }
-            // Read before waiting so a full pipe can't deadlock the child.
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let (process, pipe) = makeProcess(executable, arguments)
+            guard (try? process.run()) != nil else { return onMain { completion(nil) } }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile() // drain before wait to prevent deadlock
             process.waitUntilExit()
             let output = String(data: data, encoding: .utf8)
-            DispatchQueue.main.async { completion(output) }
+            onMain { completion(output) }
         }
+    }
+
+    private static func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated(body) }
+    }
+
+    private static func makeProcess(_ executable: URL, _ arguments: [String],
+                                    cwd: URL? = nil, mergeStderr: Bool = false) -> (Process, Pipe) {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.environment = childEnvironment()
+        if let cwd { process.currentDirectoryURL = cwd }
+        process.standardOutput = pipe
+        process.standardError = mergeStderr ? pipe : FileHandle.nullDevice
+        return (process, pipe)
     }
 }
