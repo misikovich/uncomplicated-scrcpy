@@ -46,9 +46,12 @@ struct StreamSettings {
     @MainActor var scrcpyArguments: [String] {
         let fps = effectiveFps
         let rate = quality.baseBitRateMbps * (fps > 60 ? 3 : 2) / 2
-        var args = ["--max-fps=\(fps)", "--video-bit-rate=\(rate)M"]
+        // HEVC gives better quality per bit than H.264; the buffer smooths uneven frame arrival.
+        let bufferMs = 80
+        var args = ["--max-fps=\(fps)", "--video-bit-rate=\(rate)M", "--video-codec=h265", "--video-buffer=\(bufferMs)"]
         if let size = quality.maxSize { args.append("--max-size=\(size)") }
-        if !audio { args.append("--no-audio") }
+        // Delay audio by the same amount so sound stays in sync with the buffered video.
+        args.append(audio ? "--audio-buffer=\(bufferMs)" : "--no-audio")
         if stayAwake { args.append("--stay-awake") }
         if alwaysOnTop { args.append("--always-on-top") }
         return args
