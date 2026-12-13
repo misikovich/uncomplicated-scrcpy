@@ -24,7 +24,7 @@ The script builds the app, copies it to Applications and launches it.
 2. Connect your phone with a USB data cable. Unlock it and tap **Allow** when prompted.
 3. Click **▶** in the Mac menu bar, then click your phone’s name. Click it again to stop.
 
-Each phone has its own row, so you can mirror several at once.
+Each phone has its own row, so you can mirror several at once. Enable **Auto-Stream on Connect** under a phone to start mirroring with your current settings whenever it connects or the app opens with it connected. Stopping manually keeps the stream off until the next connection or app launch.
 
 ## Adjust the stream
 

@@ -26,6 +26,7 @@ struct AdbDevice: Equatable {
 final class DeviceMonitor {
     private(set) var devices: [AdbDevice] = []
     var onChange: (([AdbDevice]) -> Void)?
+    var onReady: ((AdbDevice) -> Void)?
 
     private var process: Process?
     private var buffer = Data()
@@ -101,8 +102,12 @@ final class DeviceMonitor {
             if let info = details[next[i].serial] { (next[i].friendlyName, next[i].displaySize) = info }
         }
         guard next != devices else { return }
+        let previouslyReady = Set(devices.filter { $0.state == .device }.map(\.serial))
         devices = next
         onChange?(next)
+        for device in next where device.state == .device && !previouslyReady.contains(device.serial) {
+            onReady?(device)
+        }
     }
 
     private func fetchDetailsIfNeeded(_ serial: String) {

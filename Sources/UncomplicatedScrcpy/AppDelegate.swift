@@ -28,6 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         monitor.onChange = { [weak self] _ in self?.refreshStatusItem() }
+        monitor.onReady = { [weak self] device in
+            if AppPreferences.autoStreamSerials.contains(device.serial) {
+                self?.startSharing(device)
+            }
+        }
         sessions.onChange = { [weak self] in self?.refreshStatusItem() }
         sessions.onFailure = { [weak self] name, log in
             let tail = log.split(whereSeparator: \.isNewline).suffix(12).joined(separator: "\n")
@@ -69,20 +74,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ]
 
         items.append(.sectionHeader(title: devices.count > 1 ? "Phones" : "Phone"))
-        items += devices.isEmpty
-            ? [ActionItem("No phone connected", subtitle: "Connect over USB with USB debugging on", image: Self.circleIcon("cable.connector"))]
-            : devices.map { device in
-                let (subtitle, symbol, active, action): (String, String, Bool, (() -> Void)?) = switch device.state {
-                case .device where sessions.isRunning(device.serial):
-                    ("Streaming · click to stop", "stop.fill", true, { [weak self] in self?.sessions.stop(device.serial) })
-                case .device:
-                    ("\(device.isUSB ? "USB" : "Wi‑Fi") · click to share screen", "play.fill", false, { [weak self] in self?.startSharing(device) })
-                case .unauthorized: ("Unlock the phone and tap “Allow”", "lock.fill", false, nil)
-                case .offline:      ("Offline · reconnect the cable", "bolt.horizontal", false, nil)
-                default:            ("Connecting…", "hourglass", false, nil)
-                }
-                return ActionItem(device.displayName, subtitle: subtitle, image: Self.circleIcon(symbol, active: active), handler: action)
+        if devices.isEmpty {
+            items.append(ActionItem("No phone connected", subtitle: "Connect over USB with USB debugging on", image: Self.circleIcon("cable.connector")))
+        }
+        for device in devices {
+            let (subtitle, symbol, active, action): (String, String, Bool, (() -> Void)?) = switch device.state {
+            case .device where sessions.isRunning(device.serial):
+                ("Streaming · click to stop", "stop.fill", true, { [weak self] in self?.sessions.stop(device.serial) })
+            case .device:
+                ("\(device.isUSB ? "USB" : "Wi‑Fi") · click to share screen", "play.fill", false, { [weak self] in self?.startSharing(device) })
+            case .unauthorized: ("Unlock the phone and tap “Allow”", "lock.fill", false, nil)
+            case .offline:      ("Offline · reconnect the cable", "bolt.horizontal", false, nil)
+            default:            ("Connecting…", "hourglass", false, nil)
             }
+            items.append(ActionItem(device.displayName, subtitle: subtitle, image: Self.circleIcon(symbol, active: active), handler: action))
+            if device.state == .device {
+                let serial = device.serial
+                let enabled = AppPreferences.autoStreamSerials.contains(serial)
+                items.append(ActionItem("Auto-Stream on Connect", checked: enabled) {
+                    if enabled { AppPreferences.autoStreamSerials.remove(serial) }
+                    else { AppPreferences.autoStreamSerials.insert(serial) }
+                })
+            }
+        }
 
         let sizes = devices.compactMap(\.displaySize)
         let size = sizes.first.flatMap { first in sizes.allSatisfy { $0 == first } ? first : nil }

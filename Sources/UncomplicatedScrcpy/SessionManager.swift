@@ -51,8 +51,8 @@ final class SessionManager {
                           let session = self.sessions.removeValue(forKey: serial) else { return }
                     if let restart = session.restartAfterExit { return restart() }
                     self.onChange?()
-                    // Alert only on quick startup failures; later exits are unplug or window close.
-                    if status != 0, !session.userStopped, Date().timeIntervalSince(session.startedAt) < 6 {
+                    // scrcpy reports startup failure as 1 and device disconnect as 2.
+                    if status == 1, !session.userStopped, Date().timeIntervalSince(session.startedAt) < 6 {
                         self.onFailure?(session.deviceName, session.output)
                     }
                 }

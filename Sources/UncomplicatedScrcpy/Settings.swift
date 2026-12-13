@@ -59,6 +59,11 @@ struct StreamSettings {
 }
 
 enum AppPreferences {
+    static var autoStreamSerials: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: #function) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: #function) }
+    }
+
     static var alwaysShowIcon: Bool {
         get { UserDefaults.standard.bool(forKey: #function) }
         set { UserDefaults.standard.set(newValue, forKey: #function) }
