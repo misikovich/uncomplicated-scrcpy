@@ -44,6 +44,10 @@ Only the Xcode Command Line Tools are needed (no Xcode project). The script buil
 arm64 binary with SwiftPM, assembles the `.app` bundle, renders the icon from
 `assets/icon.svg`, and ad-hoc signs it. Enable **Launch at Login** from the menu.
 
+Mirror windows get their own icon too: the script renders `assets/session-icon.svg`
+and `assets/session-disconnected.svg` into the bundle, and the app points scrcpy at
+them through `SCRCPY_ICON_DIR`, so each session shows it in the window and the Dock.
+
 ## How it works
 
 | File | Role |

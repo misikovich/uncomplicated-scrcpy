@@ -1,4 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0d9488"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">US</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- App icon: black on white, flat, big shapes. 1024 canvas, tile on the macOS 824 pt grid.
+       Rendered to AppIcon.icns by scripts/make-icon.swift. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#ffffff"/>
+
+  <!-- Mac screen with a play triangle -->
+  <rect x="340" y="214" width="520" height="400" rx="60" fill="#000000"/>
+  <path d="M622 318 L622 510 L778 414 Z" fill="#ffffff" stroke="#ffffff" stroke-width="28" stroke-linejoin="round"/>
+
+  <!-- phone, cut out from the screen by a white outline -->
+  <rect x="196" y="340" width="310" height="510" rx="70" fill="#000000" stroke="#ffffff" stroke-width="32"/>
+  <rect x="244" y="390" width="214" height="410" rx="30" fill="#ffffff"/>
 </svg>

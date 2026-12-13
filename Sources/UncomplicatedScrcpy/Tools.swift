@@ -22,8 +22,17 @@ enum Tools {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchDirectories.joined(separator: ":")
         if let adb { env["ADB"] = adb.path }
+        if let scrcpyIconDirectory { env["SCRCPY_ICON_DIR"] = scrcpyIconDirectory }
         return env
     }
+
+    /// The bundled session icons (built by scripts/build-app.sh); nil when running unbundled.
+    static let scrcpyIconDirectory: String? = {
+        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("ScrcpyIcons").path,
+              FileManager.default.fileExists(atPath: (dir as NSString).appendingPathComponent("scrcpy.png"))
+        else { return nil }
+        return dir
+    }()
 
     static func launch(
         _ executable: URL, _ arguments: [String], cwd: URL? = nil, mergeStderr: Bool = false,

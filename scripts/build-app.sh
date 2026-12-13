@@ -32,6 +32,13 @@ else
   echo "  (icon generation failed; continuing without a custom icon)"
 fi
 
+# scrcpy loads scrcpy.png (window + Dock icon) and disconnected.png from SCRCPY_ICON_DIR.
+echo "→ Rendering mirror session icons…"
+SCRCPY_ICONS="$APP/Contents/Resources/ScrcpyIcons"
+swift "$ROOT/scripts/make-icon.swift" "$ROOT/assets/session-icon.svg" "$SCRCPY_ICONS/scrcpy.png" 512 \
+  && swift "$ROOT/scripts/make-icon.swift" "$ROOT/assets/session-disconnected.svg" "$SCRCPY_ICONS/disconnected.png" 256 \
+  || { rm -rf "$SCRCPY_ICONS"; echo "  (session icon generation failed; scrcpy will use its own icon)"; }
+
 echo "→ Signing (ad-hoc)…"
 codesign --force --sign - --timestamp=none "$APP"
 
