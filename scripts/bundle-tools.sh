@@ -22,7 +22,10 @@ release=scrcpy-macos-aarch64-v5.1
 fetch "$release.tar.gz" 7b7a3323ab4936bcfee60b4312c58406a8367339f528f5d3a0b871798a8eaa26 \
   "https://github.com/Genymobile/scrcpy/releases/download/v5.1/$release.tar.gz"
 tar -xzf "$cache/$release.tar.gz" -C "$cache"
-cp "$cache/$release/"{adb,scrcpy} "$contents/Helpers/"
+cache="$(cd "$cache" && pwd)"
+(source "$(dirname "$0")/scrcpy/build-client.sh")
+cp "$cache/$release/adb" "$cache/scrcpy-5.1/out/app/scrcpy" "$contents/Helpers/"
+cp "$cache/scrcpy-5.1/app/deps/work/sources/dav1d-1.5.5/COPYING" "$licenses/dav1d.txt"
 cp "$cache/$release/scrcpy-server" "$contents/Resources/"
 cp "$cache/$release/LICENSE" "$licenses/scrcpy.txt"
 
@@ -39,8 +42,8 @@ cp "$cache/"{SDL-3.4.22,LGPL-2.1}.txt "$licenses/"
 cat > "$licenses/Components.txt" <<'NOTICES'
 scrcpy 5.1 and scrcpy-server (Apache 2.0)
 https://github.com/Genymobile/scrcpy/tree/v5.1
-The portable scrcpy client includes SDL 3.4.22 (zlib), FFmpeg libraries
-(https://ffmpeg.org) and libusb 1.0.30 (https://libusb.info).
+The client is modified to animate disconnection and includes SDL 3.4.22 (zlib), FFmpeg libraries
+(https://ffmpeg.org) with dav1d 1.5.5 and libusb 1.0.30 (https://libusb.info).
 See LGPL-2.1.txt for FFmpeg and libusb.
 ADB 37.0.4 is from Android Platform Tools. See Android-Platform-Tools.txt.
 NOTICES

@@ -17,7 +17,7 @@ The app includes scrcpy, its matching Android server and ADB. No Homebrew or dev
 
 ## Build from source
 
-With the Xcode Command Line Tools installed, run `scripts/build-app.sh --dmg` from the project folder. The first build downloads checksum-pinned dependencies and license notices into `build/downloads`. The disk image is written to `build/`. Use `scripts/build-app.sh --install` to build, install and launch locally.
+Install the Xcode Command Line Tools and run `brew install cmake meson ninja`. Then run `scripts/build-app.sh --dmg` from the project folder. The first build downloads checksum-pinned dependencies into `build/downloads` and compiles a static scrcpy client with a native disconnect animation. Subsequent builds reuse the compiled dependencies. The disk image is written to `build/`. Use `scripts/build-app.sh --install` to build, install and launch locally.
 
 ## Mirror your phone
 
