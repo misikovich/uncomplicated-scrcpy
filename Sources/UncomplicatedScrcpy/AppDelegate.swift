@@ -66,10 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let missing = [(Tools.scrcpy, "scrcpy"), (Tools.adb, "adb")].compactMap { $0.0 == nil ? $0.1 : nil }
         var items: [NSMenuItem] = missing.isEmpty ? [] : [
             ActionItem("\(missing.joined(separator: " and ")) not found", symbol: "exclamationmark.triangle"),
-            ActionItem("Copy Install Command (brew install scrcpy)", symbol: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("brew install scrcpy android-platform-tools", forType: .string)
-            },
+            ActionItem("Reinstall Uncomplicated Scrcpy from the DMG", symbol: "arrow.down.app"),
             .separator(),
         ]
 

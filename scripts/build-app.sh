@@ -40,9 +40,13 @@ swift "$ROOT/scripts/make-icon.swift" "$ROOT/assets/session-icon.svg" "$SCRCPY_I
   && swift "$ROOT/scripts/make-icon.swift" "$ROOT/assets/session-disconnected.svg" "$SCRCPY_ICONS/disconnected.png" 256 \
   || { rm -rf "$SCRCPY_ICONS"; echo "  (session icon generation failed; scrcpy will use its own icon)"; }
 
+echo "→ Bundling scrcpy and Android tools…"
+bash scripts/bundle-tools.sh "$APP" "$BUILD_DIR/downloads"
+
 echo "→ Signing (ad-hoc)…"
 codesign --force --sign - --timestamp=none "$APP"
 
+codesign --verify --deep --strict "$APP"
 echo "✓ Built $APP"
 
 if [[ "${1:-}" == "--dmg" ]]; then

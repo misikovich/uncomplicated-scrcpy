@@ -9,14 +9,15 @@
 
 ## Install
 
-With [Homebrew](https://brew.sh) and the Xcode Command Line Tools installed, run these commands from the project folder.
+1. [Download the latest DMG](https://github.com/misikovich/uncomplicated-scrcpy/releases/latest), open it and drag **Uncomplicated Scrcpy** into **Applications**.
+2. Eject the disk image and open the app from Applications.
+3. If macOS blocks the first launch because it cannot verify the developer, check that you trust the download. Then go to **System Settings → Privacy & Security → Open Anyway** and confirm. See [Apple’s guide](https://support.apple.com/en-us/102445).
 
-```sh
-brew install scrcpy android-platform-tools
-scripts/build-app.sh --install
-```
+The app includes scrcpy, its matching Android server and ADB. No Homebrew or developer tools are needed to run it. This build is ad-hoc signed and has not been notarized.
 
-The script builds the app, copies it to Applications and launches it.
+## Build from source
+
+With the Xcode Command Line Tools installed, run `scripts/build-app.sh --dmg` from the project folder. The first build downloads checksum-pinned dependencies and license notices into `build/downloads`. The disk image is written to `build/`. Use `scripts/build-app.sh --install` to build, install and launch locally.
 
 ## Mirror your phone
 

@@ -2,6 +2,9 @@ import Foundation
 
 enum Tools {
     static var searchDirectories: [String] {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return [Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path]
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var seen = Set<String>()
         return (["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
@@ -21,6 +24,9 @@ enum Tools {
     static func childEnvironment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchDirectories.joined(separator: ":")
+        if let server = Bundle.main.url(forResource: "scrcpy-server", withExtension: nil) {
+            env["SCRCPY_SERVER_PATH"] = server.path
+        }
         if let adb { env["ADB"] = adb.path }
         if let scrcpyIconDirectory { env["SCRCPY_ICON_DIR"] = scrcpyIconDirectory }
         return env

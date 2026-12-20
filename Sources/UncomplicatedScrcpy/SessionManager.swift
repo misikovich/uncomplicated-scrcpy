@@ -21,7 +21,7 @@ final class SessionManager {
 
         var errorDescription: String? {
             switch self {
-            case .scrcpyMissing: "scrcpy is not installed. Install it with Homebrew:\n\nbrew install scrcpy"
+            case .scrcpyMissing: "scrcpy is missing. Reinstall Uncomplicated Scrcpy from the DMG."
             case .launchFailed(let message): "Could not start scrcpy: \(message)"
             }
         }
