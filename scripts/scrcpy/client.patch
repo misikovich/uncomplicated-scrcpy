@@ -1,0 +1,238 @@
+--- a/app/meson.build
++++ b/app/meson.build
+@@ -1,3 +1,4 @@
++add_languages('objc', native: false)
+ src = [
+     'src/main.c',
+     'src/adb/adb.c',
+@@ -14,7 +15,7 @@
+     'src/decoder.c',
+     'src/demuxer.c',
+     'src/device_msg.c',
+-    'src/disconnect.c',
++    'src/Disconnect.m',
+     'src/egl.c',
+     'src/events.c',
+     'src/file_pusher.c',
+@@ -143,6 +144,7 @@
+ static = get_option('static')
+ 
+ dependencies = [
++    dependency('appleframeworks', modules: ['AppKit', 'QuartzCore', 'CoreImage']),
+     dependency('libavformat', version: '>= 60.3', static: static),
+     dependency('libavcodec', version: '>= 60.3', static: static),
+     dependency('libavutil', version: '>= 58.2', static: static),
+@@ -236,6 +238,7 @@
+ src_dir = include_directories('src')
+ 
+ executable('scrcpy', src,
++           objc_args: ['-fobjc-arc'],
+            dependencies: dependencies,
+            include_directories: src_dir,
+            install: true,
+--- a/app/src/screen.h
++++ b/app/src/screen.h
+@@ -12,7 +12,7 @@
+ 
+ #include "controller.h"
+ #include "coords.h"
+-#include "disconnect.h"
++#include "util/tick.h"
+ #include "fps_counter.h"
+ #include "frame_buffer.h"
+ #include "input_manager.h"
+@@ -99,8 +99,7 @@
+     AVFrame *resume_frame;
+ 
+     bool disconnected;
+-    bool disconnect_started;
+-    struct sc_disconnect disconnect;
++    sc_tick disconnect_deadline;
+ 
+     SDL_Texture *icon_tex;
+     // render icon rather than frame?
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -9,6 +9,8 @@
+ #include "options.h"
+ #include "util/log.h"
+ #include "util/sdl.h"
++
++void show_disconnect(SDL_Window *window, SDL_Renderer *renderer);
+ 
+ #define DISPLAY_MARGINS 96
+ 
+@@ -351,6 +353,10 @@
+     }
+ 
+ end:
++    if (screen->disconnected && !screen->disconnect_deadline) {
++        show_disconnect(screen->window, renderer);
++        screen->disconnect_deadline = sc_tick_now() + SC_TICK_FROM_SEC(2);
++    }
+     sc_sdl_render_present(renderer);
+ }
+ 
+@@ -538,7 +544,7 @@
+     screen->resume_frame = NULL;
+     screen->orientation = SC_ORIENTATION_0;
+     screen->disconnected = false;
+-    screen->disconnect_started = false;
++    screen->disconnect_deadline = 0;
+ 
+     screen->video = params->video;
+     screen->camera = params->camera;
+@@ -842,19 +848,9 @@
+     sc_fps_counter_interrupt(&screen->fps_counter);
+ }
+ 
+-static void
+-sc_screen_interrupt_disconnect(struct sc_screen *screen) {
+-    if (screen->disconnect_started) {
+-        sc_disconnect_interrupt(&screen->disconnect);
+-    }
+-}
+-
+ void
+ sc_screen_join(struct sc_screen *screen) {
+     sc_fps_counter_join(&screen->fps_counter);
+-    if (screen->disconnect_started) {
+-        sc_disconnect_join(&screen->disconnect);
+-    }
+ }
+ 
+ void
+@@ -867,9 +863,6 @@
+         SDL_RemoveEventWatch(event_watcher, screen);
+     }
+ #endif
+-    if (screen->disconnect_started) {
+-        sc_disconnect_destroy(&screen->disconnect);
+-    }
+     sc_texture_destroy(&screen->tex);
+     av_frame_free(&screen->frame);
+     if (screen->resume_frame) {
+@@ -887,16 +880,7 @@
+     sc_mutex_destroy(&screen->mutex);
+ 
+     SDL_Event event;
+-    bool has_event =
+-        sc_dequeue_event(SC_EVENT_DISCONNECTED_ICON_LOADED, &event);
+-    if (has_event) {
+-        assert(event.type == SC_EVENT_DISCONNECTED_ICON_LOADED);
+-        // The event was posted, but not handled, the icon must be freed
+-        SDL_Surface *dangling_icon = event.user.data1;
+-        sc_icon_destroy(dangling_icon);
+-    }
+-
+-    has_event = sc_dequeue_event(SC_EVENT_OPEN_WINDOW, &event);
++    bool has_event = sc_dequeue_event(SC_EVENT_OPEN_WINDOW, &event);
+     if (has_event) {
+         assert(event.type == SC_EVENT_OPEN_WINDOW);
+         // The event was posted, but not handled, the size must be freed
+@@ -1196,27 +1180,6 @@
+     sc_screen_set_window_size(screen, content_size);
+     LOGD("Resized to pixel-perfect: %ux%u", content_size.width,
+                                             content_size.height);
+-}
+-
+-static void
+-sc_disconnect_on_icon_loaded(struct sc_disconnect *d, SDL_Surface *icon,
+-                             void *userdata) {
+-    (void) d;
+-    (void) userdata;
+-
+-    bool ok = sc_push_event_with_data(SC_EVENT_DISCONNECTED_ICON_LOADED, icon);
+-    if (!ok) {
+-        sc_icon_destroy(icon);
+-    }
+-}
+-
+-static void
+-sc_disconnect_on_timeout(struct sc_disconnect *d, void *userdata) {
+-    (void) d;
+-    (void) userdata;
+-
+-    bool ok = sc_push_event(SC_EVENT_DISCONNECTED_TIMEOUT);
+-    (void) ok; // ignore failure
+ }
+ 
+ bool
+@@ -1286,20 +1249,9 @@
+ 
+             sc_input_manager_handle_event(&screen->im, event);
+ 
++            // Capture before releasing hardware-backed textures.
++            sc_screen_render(screen, true);
+             sc_texture_reset(&screen->tex);
+-            sc_screen_render(screen, true);
+-
+-            sc_tick deadline = sc_tick_now() + SC_TICK_FROM_SEC(2);
+-            static const struct sc_disconnect_callbacks cbs = {
+-                .on_icon_loaded = sc_disconnect_on_icon_loaded,
+-                .on_timeout = sc_disconnect_on_timeout,
+-            };
+-            bool ok =
+-                sc_disconnect_start(&screen->disconnect, deadline, &cbs, NULL);
+-            if (ok) {
+-                screen->disconnect_started = true;
+-            }
+-
+             return true;
+     }
+ 
+@@ -1320,45 +1272,16 @@
+         return;
+     }
+ 
+-    if (!screen->disconnect_started) {
+-        // If sc_disconnect_start() failed, quit immediately
+-        return;
+-    }
+-
++    // Keep pumping Cocoa events for the animation and allow early dismissal.
+     SDL_Event event;
+-    while (SDL_WaitEvent(&event)) {
+-        switch (event.type) {
+-            case SDL_EVENT_WINDOW_EXPOSED:
+-                sc_screen_render(screen, true);
+-                break;
+-            case SC_EVENT_DISCONNECTED_ICON_LOADED: {
+-                SDL_Surface *icon_disconnected = event.user.data1;
+-                assert(icon_disconnected);
+-
+-                bool ok = sc_screen_set_texture_from_surface(screen,
+-                                                             icon_disconnected);
+-                if (ok) {
+-                    screen->content_size.width = icon_disconnected->w;
+-                    screen->content_size.height = icon_disconnected->h;
+-                    sc_screen_render(screen, true);
+-                } else {
+-                    // not fatal
+-                    LOGE("Could not set disconnected icon");
+-                }
+-
+-                sc_icon_destroy(icon_disconnected);
+-                break;
+-            }
+-            case SC_EVENT_DISCONNECTED_TIMEOUT:
+-                LOGD("Closing after device disconnection");
+-                return;
+-            case SDL_EVENT_QUIT:
+-                LOGD("User requested to quit");
+-                sc_screen_interrupt_disconnect(screen);
+-                return;
+-            default:
+-                sc_input_manager_handle_event(&screen->im, &event);
+-        }
++    sc_tick remaining;
++    while ((remaining = screen->disconnect_deadline - sc_tick_now()) > 0
++            && SDL_WaitEventTimeout(&event, SC_TICK_TO_MS(remaining))) {
++        if (event.type == SDL_EVENT_QUIT
++                || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
++            return;
++        }
++        sc_input_manager_handle_event(&screen->im, &event);
+     }
+ }
+ 
