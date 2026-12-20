@@ -59,6 +59,16 @@ struct StreamSettings {
 }
 
 enum AppPreferences {
+    static var captureFolder: URL {
+        get {
+            if let path = UserDefaults.standard.string(forKey: #function) {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+            return URL.moviesDirectory.appending(path: "Uncomplicated Scrcpy")
+        }
+        set { UserDefaults.standard.set(newValue.path, forKey: #function) }
+    }
+
     static var autoStreamSerials: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: #function) ?? []) }
         set { UserDefaults.standard.set(Array(newValue), forKey: #function) }

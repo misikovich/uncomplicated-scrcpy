@@ -22,7 +22,21 @@ release=scrcpy-macos-aarch64-v5.1
 fetch "$release.tar.gz" 7b7a3323ab4936bcfee60b4312c58406a8367339f528f5d3a0b871798a8eaa26 \
   "https://github.com/Genymobile/scrcpy/releases/download/v5.1/$release.tar.gz"
 tar -xzf "$cache/$release.tar.gz" -C "$cache"
-cp "$cache/$release/"{adb,scrcpy} "$contents/Helpers/"
+cp "$cache/$release/adb" "$contents/Helpers/"
+fetch scrcpy-5.1.tar.gz af919613f5676cd5310e5b0a4a9bbf58f8f34dd35ff34f00d3ba5f2d93958763 \
+  https://codeload.github.com/Genymobile/scrcpy/tar.gz/refs/tags/v5.1
+if ! command -v pkg-config >/dev/null; then
+  fetch pkgconf-2.3.0.tar.xz 3a9080ac51d03615e7c1910a0a2a8df08424892b5f13b0628a204d3fcce0ea8b \
+    https://distfiles.ariadne.space/pkgconf/pkgconf-2.3.0.tar.xz
+  export PATH="$cache/local/bin:$PATH"
+  if [[ ! -x "$cache/local/bin/pkg-config" ]]; then
+    tar xf "$cache/pkgconf-2.3.0.tar.xz" -C "$cache"
+    (cd "$cache/pkgconf-2.3.0" && ./configure --prefix="$cache/local" && make -j4 install)
+    ln -sf pkgconf "$cache/local/bin/pkg-config"
+  fi
+fi
+bash scripts/build-client.sh "$cache" "$contents/Helpers/scrcpy"
+cp "$cache"/scrcpy-5.1/app/deps/work/sources/dav1d-*/COPYING "$licenses/dav1d.txt"
 cp "$cache/$release/scrcpy-server" "$contents/Resources/"
 cp "$cache/$release/LICENSE" "$licenses/scrcpy.txt"
 
@@ -39,7 +53,8 @@ cp "$cache/"{SDL-3.4.22,LGPL-2.1}.txt "$licenses/"
 cat > "$licenses/Components.txt" <<'NOTICES'
 scrcpy 5.1 and scrcpy-server (Apache 2.0)
 https://github.com/Genymobile/scrcpy/tree/v5.1
-The portable scrcpy client includes SDL 3.4.22 (zlib), FFmpeg libraries
+The scrcpy client modified with native macOS capture controls includes
+dav1d 1.5.5, SDL 3.4.22 (zlib), FFmpeg libraries
 (https://ffmpeg.org) and libusb 1.0.30 (https://libusb.info).
 See LGPL-2.1.txt for FFmpeg and libusb.
 ADB 37.0.4 is from Android Platform Tools. See Android-Platform-Tools.txt.

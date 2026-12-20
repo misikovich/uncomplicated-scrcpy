@@ -46,10 +46,14 @@ enum Tools {
         onExit: @escaping @MainActor @Sendable (pid_t, Int32) -> Void
     ) throws -> Process {
         let (process, pipe) = makeProcess(executable, arguments, cwd: cwd, mergeStderr: mergeStderr)
-        pipe.fileHandleForReading.readabilityHandler = { [weak process] handle in
+        // Retain the process until EOF so final capture events survive termination.
+        pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil }
-            else if let pid = process?.processIdentifier { onMain { onOutput(pid, data) } }
+            else {
+                let pid = process.processIdentifier
+                onMain { onOutput(pid, data) }
+            }
         }
         process.terminationHandler = { proc in
             let (pid, status) = (proc.processIdentifier, proc.terminationStatus)

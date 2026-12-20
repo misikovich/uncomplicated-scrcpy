@@ -1,0 +1,67 @@
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -10,6 +10,9 @@
+ #include "util/log.h"
+ #include "util/sdl.h"
+ 
++void capture_frame(SDL_Window *window, const AVFrame *frame);
++void capture_close(void);
++
+ #define DISPLAY_MARGINS 96
+ 
+ #define DOWNCAST(SINK) container_of(SINK, struct sc_screen, frame_sink)
+@@ -859,6 +862,7 @@
+ 
+ void
+ sc_screen_destroy(struct sc_screen *screen) {
++    capture_close();
+ #ifndef NDEBUG
+     assert(!screen->open);
+ #endif
+@@ -986,6 +990,7 @@
+     assert(screen->video);
+     assert(screen->window_shown);
+ 
++    capture_frame(screen->window, screen->frame);
+     sc_fps_counter_add_rendered_frame(&screen->fps_counter);
+ 
+     AVFrame *frame = screen->frame;
+@@ -1315,6 +1320,7 @@
+ 
+ void
+ sc_screen_handle_disconnection(struct sc_screen *screen) {
++    capture_close();
+     if (!screen->window_shown) {
+         // No window open, quit immediately
+         return;
+--- a/app/meson.build
++++ b/app/meson.build
+@@ -235,6 +235,9 @@
+ 
+ src_dir = include_directories('src')
+ 
++add_languages('objc', native: false)
++src += files('Capture.m')
++dependencies += dependency('appleframeworks', modules: ['AppKit', 'AVFoundation', 'CoreImage', 'CoreMedia', 'CoreVideo'])
+ executable('scrcpy', src,
+            dependencies: dependencies,
+            include_directories: src_dir,
+--- a/app/src/audio_player.c
++++ b/app/src/audio_player.c
+@@ -9,6 +9,8 @@
+ 
+ #define SC_SDL_SAMPLE_FMT SDL_AUDIO_F32LE
+ 
++void capture_audio(const void *samples, uint32_t frames);
++
+ static void SDLCALL
+ sc_audio_player_stream_callback(void *userdata, SDL_AudioStream *stream,
+                                 int additional_amount, int total_amount) {
+@@ -26,6 +28,7 @@
+         uint32_t out_samples = chunk_size / ap->audioreg.sample_size;
+         sc_audio_regulator_pull(&ap->audioreg, ap->aout_buffer,
+                                 out_samples);
++        capture_audio(ap->aout_buffer, out_samples);
+ 
+         assert(chunk_size <= len);
+         len -= chunk_size;

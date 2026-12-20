@@ -38,10 +38,15 @@ final class SessionManager {
         guard sessions[serial] == nil else { return }
         guard let scrcpy = Tools.scrcpy else { throw StartError.scrcpyMissing }
         do {
+            let captures = CaptureEvents()
             let process = try Tools.launch(
                 scrcpy, ["--serial=\(serial)", "--window-title=\(device.displayName)"] + settings.scrcpyArguments,
                 cwd: FileManager.default.homeDirectoryForCurrentUser, mergeStderr: true,
                 onOutput: { [weak self] pid, data in
+                    // A final recording event may arrive after the process exits.
+                    for url in captures.consume(data) {
+                        CaptureNotifications.shared.saved(url)
+                    }
                     if self?.sessions[serial]?.process.processIdentifier == pid {
                         self?.sessions[serial]?.append(String(decoding: data, as: UTF8.self))
                     }

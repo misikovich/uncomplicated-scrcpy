@@ -17,7 +17,7 @@ The app includes scrcpy, its matching Android server and ADB. No Homebrew or dev
 
 ## Build from source
 
-With the Xcode Command Line Tools installed, run `scripts/build-app.sh --dmg` from the project folder. The first build downloads checksum-pinned dependencies and license notices into `build/downloads`. The disk image is written to `build/`. Use `scripts/build-app.sh --install` to build, install and launch locally.
+Install the Xcode Command Line Tools and run `brew install cmake meson ninja libusb` to build the customized scrcpy client. Then run `scripts/build-app.sh --dmg` from the project folder. The first build downloads checksum-pinned dependencies and license notices into `build/downloads`. The disk image is written to `build/`. Use `scripts/build-app.sh --install` to build, install and launch locally.
 
 ## Mirror your phone
 
@@ -27,11 +27,17 @@ With the Xcode Command Line Tools installed, run `scripts/build-app.sh --dmg` fr
 
 Each phone has its own row, so you can mirror several at once. Enable **Auto-Stream on Connect** under a phone to start mirroring with your current settings whenever it connects or the app opens with it connected. Stopping manually keeps the stream off until the next connection or app launch.
 
+## Capture the stream
+
+Click the camera in the mirror titlebar for a PNG, or click the record circle to start an HEVC MP4. Click the red stop button to finish. Both use the stream resolution regardless of window size. Recordings use 30 fps for a 30 fps stream and 60 fps for 60 or 120 fps streams. The encoder adjusts the target bitrate to the resolution and frame rate, up to an average target of 8 Mbps for video. File size varies with motion and detail. A resolution change (such as rotating the phone) finishes the current file.
+
+Choose **Options → Save Captures To…** to change the folder for future captures. The default is **Movies/Uncomplicated Scrcpy**. Allow notifications when prompted on your first capture. Click a save notification to reveal that file in Finder. The titlebar controls require the bundled client built by `scripts/build-app.sh`.
+
 ## Adjust the stream
 
 - **Quality** limits the longest side to 1024 px on Low or 1600 px on Medium. Native keeps the phone’s full resolution.
 - **Frame Rate** offers 30 or 60 fps. A Mac display that supports 120 Hz also unlocks 120 fps.
-- **Phone Audio** plays the phone’s sound through your Mac.
+- **Phone Audio** plays the phone’s sound through your Mac and includes it in recordings as stereo AAC. Turn it off for video-only recordings.
 
 Changing stream settings restarts active mirrors. Under **Options**, you can keep the phone awake, keep the mirror on top or launch the app at login.
 

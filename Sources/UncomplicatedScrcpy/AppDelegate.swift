@@ -10,6 +10,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var forceVisible = false
     private var signalSources: [DispatchSourceSignal] = []
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        CaptureNotifications.shared.register()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Route termination signals through NSApp so adb and scrcpy children aren't orphaned.
         signalSources = [SIGTERM, SIGINT, SIGHUP].map { sig in
@@ -127,6 +131,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settingToggle("Phone Audio", symbol: "speaker.wave.2", \.audio),
             .separator(),
             ActionItem("Options", symbol: "gearshape", submenu: [
+                ActionItem("Save Captures To…", subtitle: AppPreferences.captureFolder.path,
+                           symbol: "folder") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.canCreateDirectories = true
+                    panel.directoryURL = AppPreferences.captureFolder
+                    panel.prompt = "Choose"
+                    NSApp.activate()
+                    if panel.runModal() == .OK, let folder = panel.url {
+                        AppPreferences.captureFolder = folder
+                    }
+                },
                 settingToggle("Keep Phone Awake", \.stayAwake),
                 settingToggle("Window Always on Top", \.alwaysOnTop),
                 .separator(),
